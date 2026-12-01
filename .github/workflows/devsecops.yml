@@ -1,0 +1,104 @@
+name: DevSecOps
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: Simular falha operacional pulando a coleta SAST
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout com histórico
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Preparar relatórios
+        run: |
+          mkdir -p reports
+          rm -f reports/{gitleaks,sca,sca-platform,sast,iac,dast,dast-coverage}.json
+
+      - name: Configurar Go
+        id: setup_go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.11"
+          cache: false
+        continue-on-error: true
+
+      - name: Secret Detection com Gitleaks
+        id: gitleaks
+        continue-on-error: true
+        run: |
+          status=0
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --volume "$PWD:/src:ro" --volume "$PWD/reports:/reports" --workdir /src \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 git --log-opts="--all" \
+              --redact=100 --exit-code=10 --report-format=json --report-path=/reports/gitleaks.json . \
+            || status=$?
+          case "$status" in
+            0|10) echo "exit_code=$status" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: SCA com govulncheck
+        id: sca
+        if: steps.setup_go.outcome == 'success'
+        continue-on-error: true
+        run: |
+          GOBIN="$RUNNER_TEMP/endurancefuel-tools" go install golang.org/x/vuln/cmd/govulncheck@v1.2.0
+          go env -json GOOS GOARCH > reports/sca-platform.json
+          "$RUNNER_TEMP/endurancefuel-tools/govulncheck" -json ./... > reports/sca.json
+
+      - name: SAST com gosec
+        id: sast
+        if: steps.setup_go.outcome == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.simulate_failure)
+        continue-on-error: true
+        run: |
+          GOBIN="$RUNNER_TEMP/endurancefuel-tools" go install github.com/securego/gosec/v2/cmd/gosec@v2.29.0
+          "$RUNNER_TEMP/endurancefuel-tools/gosec" -nosec=true -no-fail -fmt=json -out=reports/sast.json ./...
+
+      - name: IaC com Trivy
+        id: iac
+        continue-on-error: true
+        run: |
+          docker run --rm --volume "$PWD:/src:ro" --workdir /src \
+            aquasec/trivy:0.76.2 config --include-non-failures --format json . > reports/iac.json
+
+      - name: DAST com OWASP ZAP Baseline
+        id: dast
+        continue-on-error: true
+        run: bash scripts/dast_scan.sh
+
+      - name: security-gate
+        if: always()
+        env:
+          SIMULATE_SCANNER_FAILURE: ${{ github.event_name == 'workflow_dispatch' && inputs.simulate_failure }}
+          GITLEAKS_OUTCOME: ${{ steps.gitleaks.outcome }}
+          GITLEAKS_EXIT_CODE: ${{ steps.gitleaks.outputs.exit_code }}
+          SCA_OUTCOME: ${{ steps.sca.outcome }}
+          SAST_OUTCOME: ${{ steps.sast.outcome }}
+          IAC_OUTCOME: ${{ steps.iac.outcome }}
+          DAST_OUTCOME: ${{ steps.dast.outcome }}
+        run: python3 scripts/policy_gate.py
+
+      - name: Publicar relatórios
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: relatorios-devsecops
+          path: reports/
+          if-no-files-found: warn
