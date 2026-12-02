@@ -3,7 +3,6 @@ package main
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -124,15 +123,11 @@ func (a api) listWorkouts(w http.ResponseWriter, r *http.Request) {
 		       u.daily_calorie_target - w.estimated_calories_burned
 		FROM workouts AS w
 		JOIN users AS u ON u.id = w.user_id
-		WHERE (?1 IS NULL OR w.user_id = ?1)`
+		WHERE (?1 = '' OR w.modality = ?1)
+		  AND (?2 IS NULL OR w.user_id = ?2)
+		ORDER BY w.id`
 
-	if modality != "" {
-		query += fmt.Sprintf(" AND w.modality = '%s'", modality)
-	}
-
-	query += " ORDER BY w.id"
-
-	rows, err := a.db.QueryContext(r.Context(), query, userID)
+	rows, err := a.db.QueryContext(r.Context(), query, modality, userID)
 
 	if err != nil {
 		internalError(w, "query workouts", err)
