@@ -57,6 +57,7 @@ echo 'DAST: fluxo com dados sintéticos confirmado em /health, /users e /workout
 chmod 0777 "$work_dir"
 status=0
 docker run --rm --network "container:$container" \
+    --env PYTHONDONTWRITEBYTECODE=1 \
     --volume "$work_dir:/zap/wrk" --volume "$PWD/scripts/zap_hook.py:/zap/wrk/zap_hook.py:ro" \
     "$zap_image" zap-baseline.py --autooff -t "$target" -m 1 -T 5 \
     --hook=/zap/wrk/zap_hook.py -J zap.json || status=$?
